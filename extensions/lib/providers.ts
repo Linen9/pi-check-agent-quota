@@ -249,8 +249,25 @@ export function normalizeProvider(provider: string | undefined): string | null {
   return provider ?? null;
 }
 
+/**
+ * Map multi-account provider aliases to the quota API family they share.
+ *
+ * `@gang-of-beads/pi-multi-account` registers each Codex account as
+ * `codex-<account>` (and the active account as `codex`). Authentication, cache,
+ * consumption history and ETA stay keyed by the original alias; only quota
+ * fetching uses the canonical provider id.
+ */
+const CODEX_ALIAS_RE = /^codex-[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+export function canonicalProvider(provider: string): string {
+  if (Object.hasOwn(PROVIDER_FETCHERS, provider)) return provider;
+  if (provider === "codex" || CODEX_ALIAS_RE.test(provider)) return "openai-codex";
+  return provider;
+}
+
 export function isUnProvider(provider: string): boolean {
-  return UN_PROVIDERS.has(provider) || !Object.hasOwn(PROVIDER_FETCHERS, provider);
+  const canonical = canonicalProvider(provider);
+  return UN_PROVIDERS.has(provider) || UN_PROVIDERS.has(canonical) || !Object.hasOwn(PROVIDER_FETCHERS, canonical);
 }
 
 export async function fetchProviderQuota(
@@ -258,9 +275,8 @@ export async function fetchProviderQuota(
   auth: Auth,
   signal: AbortSignal,
 ): Promise<FetchPayload | null> {
-
   if (isUnProvider(providerId)) return null;
-  const fetcher = PROVIDER_FETCHERS[providerId];
+  const fetcher = PROVIDER_FETCHERS[canonicalProvider(providerId)];
   if (!fetcher) return null;
   return fetcher(auth, signal);
 }

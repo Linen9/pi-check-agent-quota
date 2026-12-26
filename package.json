@@ -1,6 +1,6 @@
 {
   "name": "pi-check-agent-quota",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Show AI provider quota and balance in the pi TUI status widget",
   "keywords": [
     "pi",

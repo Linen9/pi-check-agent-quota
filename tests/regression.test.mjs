@@ -4,7 +4,7 @@ import { chmod, mkdtemp, mkdir, readFile, rm, stat, symlink, unlink, writeFile }
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { estimateEta, RATE_METRIC_PRIORITY } from "../extensions/lib/eta.ts";
-import { extractChatGptAccountId, quotaUrl } from "../extensions/lib/providers.ts";
+import { canonicalProvider, extractChatGptAccountId, isUnProvider, quotaUrl } from "../extensions/lib/providers.ts";
 import { getQuotaSettings, setQuotaSettings, resetQuotaSettings, QUOTA_SETTINGS_DEFAULTS, pctColor, balanceColor, formatAge, setCurrentLanguage } from "../extensions/lib/widget.ts";
 
 const originalHome = process.env.HOME;
@@ -428,6 +428,253 @@ test("OpenAI Codex ignores unsafe plan_type text", async () => {
   api.handlers.session_start({}, api.ctx);
   await sleep(40);
   assert.doesNotMatch(api.widgets.at(-1), /secret|plus/);
+  await cleanCache();
+});
+
+test("multi-account Codex aliases map to openai-codex while other ids stay unchanged", () => {
+  assert.equal(canonicalProvider("openai-codex"), "openai-codex");
+  assert.equal(canonicalProvider("codex"), "openai-codex");
+  assert.equal(canonicalProvider("codex-2"), "openai-codex");
+  assert.equal(canonicalProvider("codex-Swar"), "openai-codex");
+  assert.equal(canonicalProvider("codex-Work"), "openai-codex");
+  assert.equal(canonicalProvider("codex-"), "codex-");
+  assert.equal(canonicalProvider("codex-!bad"), "codex-!bad");
+  assert.equal(canonicalProvider("codex-\u202eSwar"), "codex-\u202eSwar");
+  assert.equal(canonicalProvider("codex2"), "codex2");
+  assert.equal(canonicalProvider("deepseek"), "deepseek");
+  assert.equal(isUnProvider("codex"), false);
+  assert.equal(isUnProvider("codex-Swar"), false);
+  assert.equal(isUnProvider("codex-"), true);
+  assert.equal(isUnProvider("codex-!bad"), true);
+  assert.equal(isUnProvider("codex-\u202eSwar"), true);
+  assert.equal(isUnProvider("codex2"), true);
+});
+
+test("multi-account Codex aliases resolve alias auth and reuse the Codex quota fetcher", async () => {
+  await cleanCache();
+  const b64u = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const jwt = (accountId) => `${b64u({ alg: "none" })}.${b64u({ "https://api.openai.com/auth": { chatgpt_account_id: accountId } })}.sig`;
+  const wham = (p5, p7) => JSON.stringify({
+    plan_type: "plus",
+    rate_limit: {
+      primary_window: { used_percent: p5, limit_window_seconds: 18000, reset_after_seconds: 2547 },
+      secondary_window: { used_percent: p7, limit_window_seconds: 604800, reset_after_seconds: 86000 },
+    },
+  });
+  const authProviders = [];
+  const seen = [];
+  let calls = 0;
+  const api = await harness("codex-Swar", async (url, options = {}) => {
+    calls++;
+    seen.push({
+      url: String(url),
+      auth: options.headers?.Authorization,
+      accountId: options.headers?.["chatgpt-account-id"],
+    });
+    return { ok: true, status: 200, text: async () => wham(calls === 1 ? 40 : 45, 10) };
+  }, async (provider) => {
+    authProviders.push(provider);
+    return { auth: { apiKey: jwt("acct_swar") } };
+  });
+
+  api.handlers.session_start({}, api.ctx);
+  await sleep(40);
+  assert.deepEqual(authProviders, ["codex-Swar"]);
+  assert.equal(seen[0].url, "https://chatgpt.com/backend-api/wham/usage");
+  assert.match(seen[0].auth, /^Bearer /);
+  assert.equal(seen[0].accountId, "acct_swar");
+  assert.match(api.widgets.at(-1), /限额: 5h 40%/);
+
+  await api.handlers.agent_start({}, api.ctx);
+  await api.handlers.agent_settled({}, api.ctx);
+  await sleep(80);
+  await api.commands.aq10.handler({}, api.ctx);
+  assert.equal(api.notices.at(-1), "codex-Swar 近1轮消耗 5h 5%");
+  const disk = JSON.parse(await readFile(cachePath, "utf8"));
+  assert.deepEqual(Object.keys(disk.providers), ["codex-Swar"]);
+  assert.ok(!Object.hasOwn(disk.providers, "openai-codex"));
+  await cleanCache();
+});
+
+test("aqpick lists multi-account Codex aliases separately and keeps them isolated", async () => {
+  await cleanCache();
+  const b64u = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const jwt = (accountId) => `${b64u({ alg: "none" })}.${b64u({ "https://api.openai.com/auth": { chatgpt_account_id: accountId } })}.sig`;
+  const swar = { provider: "codex-Swar", id: "gpt-5.4", name: "GPT-5.4" };
+  const work = { provider: "codex-Work", id: "gpt-5.4", name: "GPT-5.4" };
+  const authProviders = [];
+  const accountIds = [];
+  const api = await harness("codex-Swar", async (url, options = {}) => {
+    assert.equal(String(url), "https://chatgpt.com/backend-api/wham/usage");
+    const accountId = options.headers?.["chatgpt-account-id"];
+    accountIds.push(accountId);
+    const pct = accountId === "acct_work" ? 20 : 35;
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({
+        rate_limit: {
+          primary_window: { used_percent: pct, limit_window_seconds: 18000, reset_after_seconds: 3600 },
+          secondary_window: { used_percent: 10, limit_window_seconds: 604800, reset_after_seconds: 172800 },
+        },
+      }),
+    };
+  }, async (provider) => {
+    authProviders.push(provider);
+    return { auth: { apiKey: jwt(provider === "codex-Work" ? "acct_work" : "acct_swar") } };
+  }, {
+    currentModel: swar,
+    models: [swar, work],
+    emitModelSelectOnSet: true,
+    select: async (_title, values) => values.find((value) => value.startsWith("codex-Work")),
+  });
+
+  await api.commands.aqpick.handler("", api.ctx);
+  assert.deepEqual(new Set(authProviders), new Set(["codex-Swar", "codex-Work"]));
+  assert.deepEqual(new Set(accountIds), new Set(["acct_swar", "acct_work"]));
+  assert.equal(api.selectCalls.length, 1, "single-model aliases switch without a model picker");
+  assert.equal(api.selectCalls[0].values.length, 2);
+  assert.match(api.selectCalls[0].values[0], /^codex-Swar（当前） — 5h已用35%/);
+  assert.match(api.selectCalls[0].values[1], /^codex-Work — 5h已用20%/);
+  assert.equal(api.setModelCalls.length, 1);
+  assert.equal(api.setModelCalls[0], work);
+  assert.match(api.notices.at(-1), /codex-Work\/gpt-5\.4/);
+  await sleep(60);
+  const disk = JSON.parse(await readFile(cachePath, "utf8"));
+  assert.deepEqual(Object.keys(disk.providers), ["codex-Work"]);
+  await cleanCache();
+});
+
+test("multi-account Codex aliases keep separate consumption histories across account switches", async () => {
+  await cleanCache();
+  const b64u = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+  const jwt = (accountId) => `${b64u({ alg: "none" })}.${b64u({ "https://api.openai.com/auth": { chatgpt_account_id: accountId } })}.sig`;
+  const swar = { provider: "codex-Swar", id: "gpt-5.4", name: "GPT-5.4" };
+  const work = { provider: "codex-Work", id: "gpt-5.4", name: "GPT-5.4" };
+  const swarPcts = [10, 15, 20];
+  const workPcts = [30, 36];
+  let swarCalls = 0;
+  let workCalls = 0;
+  const api = await harness("codex-Swar", async (_url, options = {}) => {
+    const accountId = options.headers?.["chatgpt-account-id"];
+    const pct = accountId === "acct_work"
+      ? workPcts[Math.min(workCalls++, workPcts.length - 1)]
+      : swarPcts[Math.min(swarCalls++, swarPcts.length - 1)];
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({
+        rate_limit: {
+          primary_window: { used_percent: pct, limit_window_seconds: 18000, reset_after_seconds: 3600 },
+          secondary_window: { used_percent: 10, limit_window_seconds: 604800, reset_after_seconds: 172800 },
+        },
+      }),
+    };
+  }, async (provider) => ({
+    auth: { apiKey: jwt(provider === "codex-Work" ? "acct_work" : "acct_swar") },
+  }), { currentModel: swar, models: [swar, work] });
+
+  api.handlers.session_start({}, api.ctx);
+  await sleep(40);
+  await api.handlers.agent_start({}, api.ctx);
+  await api.handlers.agent_settled({}, api.ctx);
+  await sleep(80);
+  await api.commands.aq10.handler({}, api.ctx);
+  assert.equal(api.notices.at(-1), "codex-Swar 近1轮消耗 5h 5%");
+
+  api.setProvider("codex-Work");
+  api.handlers.model_select({}, api.ctx);
+  await sleep(40);
+  await api.handlers.agent_start({}, api.ctx);
+  await api.handlers.agent_settled({}, api.ctx);
+  await sleep(80);
+  await api.commands.aq10.handler({}, api.ctx);
+  assert.equal(api.notices.at(-1), "codex-Work 近1轮消耗 5h 6%");
+
+  api.setProvider("codex-Swar");
+  api.handlers.model_select({}, api.ctx);
+  await sleep(40);
+  await api.commands.aq10.handler({}, api.ctx);
+  assert.equal(api.notices.at(-1), "codex-Swar 近1轮消耗 5h 5%");
+
+  await sleep(60);
+  const disk = JSON.parse(await readFile(cachePath, "utf8"));
+  assert.deepEqual(Object.keys(disk.providers).sort(), ["codex-Swar", "codex-Work"]);
+  assert.equal(disk.providers["codex-Swar"].consumptions.length, 1);
+  assert.equal(disk.providers["codex-Work"].consumptions.length, 1);
+  await cleanCache();
+});
+
+test("same-provider dedupe applies per Codex alias", async () => {
+  await cleanCache();
+  let calls = 0;
+  let release;
+  const pending = new Promise((resolve) => {
+    release = resolve;
+  });
+  const api = await harness("codex-Swar", async () => {
+    calls++;
+    await pending;
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({
+        rate_limit: {
+          primary_window: { used_percent: 10, limit_window_seconds: 18000, reset_after_seconds: 3600 },
+        },
+      }),
+    };
+  });
+
+  api.handlers.session_start({}, api.ctx);
+  await new Promise((resolve) => setImmediate(resolve));
+  api.handlers.model_select({}, api.ctx);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls, 1);
+  release();
+  await sleep(30);
+  assert.equal(calls, 1);
+  await cleanCache();
+});
+
+test("invalid Codex aliases are unsupported and never resolve auth or fetch", async () => {
+  await cleanCache();
+  let authCalls = 0;
+  let fetchCalls = 0;
+  const api = await harness("codex-!bad", async () => {
+    fetchCalls++;
+    throw new Error("must not fetch");
+  }, async () => {
+    authCalls++;
+    throw new Error("must not resolve auth");
+  });
+
+  api.handlers.session_start({}, api.ctx);
+  await sleep(20);
+  await api.commands.aqcheck.handler({}, api.ctx);
+  assert.equal(authCalls, 0);
+  assert.equal(fetchCalls, 0);
+  assert.equal(api.widgets.at(-1), "--");
+  await cleanCache();
+});
+
+test("unauthenticated Codex aliases do not fetch and render missing quota", async () => {
+  await cleanCache();
+  const authProviders = [];
+  let fetchCalls = 0;
+  const api = await harness("codex-Swar", async () => {
+    fetchCalls++;
+    throw new Error("must not fetch without auth");
+  }, async (provider) => {
+    authProviders.push(provider);
+    return { auth: {} };
+  });
+
+  api.handlers.session_start({}, api.ctx);
+  await sleep(40);
+  assert.deepEqual(authProviders, ["codex-Swar"]);
+  assert.equal(fetchCalls, 0);
+  assert.equal(api.widgets.at(-1), "--");
   await cleanCache();
 });
 

@@ -22,9 +22,9 @@ English | [中文说明](./README.md)
 | DeepSeek (`deepseek`) | Balance |
 | OpenRouter (`openrouter`) | Balance |
 | OpenCode Go (`opencode-go`) | 5h / 7d / mo usage |
-| OpenAI Codex (`openai-codex`, ChatGPT Plus/Pro OAuth login) | 5h / weekly usage, plan badge |
+| OpenAI Codex (`openai-codex`, ChatGPT Plus/Pro OAuth login; multi-account aliases `codex` and `codex-<account>` are also supported) | 5h / weekly usage, plan badge |
 
-Other providers are not queried, widget shows `--`. `opencode-go` uses pi's existing `OPENCODE_API_KEY`. `openai-codex` reuses pi's `/login openai-codex` OAuth credential (access token, auto-refreshed by pi); a plain OpenAI API key cannot query ChatGPT subscription limits. `kimi-coding` supports both pi's `/login kimi-coding` OAuth subscription and a plain `KIMI_API_KEY`. The `/login` commands are built into pi; this extension only reads the resolved credential and never implements or stores the login flow.
+Other providers are not queried, widget shows `--`. When used with `@gang-of-beads/pi-multi-account`, the plugin's `codex` (active account) and `codex-<account>` aliases (e.g. `codex-Swar`) reuse the `openai-codex` quota fetcher; authentication, widget state, cache, `/aq10` consumption history, and ETA remain keyed by each alias's original provider ID. `opencode-go` uses pi's existing `OPENCODE_API_KEY`. `openai-codex` reuses pi's `/login openai-codex` OAuth credential (access token, auto-refreshed by pi); a plain OpenAI API key cannot query ChatGPT subscription limits. `kimi-coding` supports both pi's `/login kimi-coding` OAuth subscription and a plain `KIMI_API_KEY`. The `/login` commands are built into pi; this extension only reads the resolved credential and never implements or stores the login flow.
 
 ## Installation
 
@@ -221,7 +221,7 @@ After confirming the new location is readable/writable, the old file can be remo
 
 ## Privacy
 
-- Only the corresponding provider's credential (API key or OAuth access token — the latter is managed and refreshed by pi) is sent to its quota endpoint; the token is never persisted or logged by this extension;
+- Only the corresponding provider's credential (API key or OAuth access token — the latter is managed and refreshed by pi) is sent to its quota endpoint; the token is never persisted or logged by this extension; multi-account Codex aliases use their own account credential and keep their cache and consumption history separate;
 - No prompt, reply, file or conversation content is read or uploaded; no API key or full response is stored; no telemetry;
 - Local cache is at `~/.pi/agent/pi-check-agent-quota/quota-cache.json`, readable/writable only by current user;
 - Custom `baseUrl` allows only HTTPS (HTTP is allowed for loopback), and requests do not follow redirects. When configured, quota credentials are sent only to that address instead of the default official domain, so use trusted URLs only;

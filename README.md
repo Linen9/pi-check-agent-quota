@@ -22,9 +22,9 @@
 | DeepSeek (`deepseek`) | 余额 |
 | OpenRouter (`openrouter`) | 余额 |
 | OpenCode Go (`opencode-go`) | 5h / 7d / mo 使用率 |
-| OpenAI Codex (`openai-codex`，ChatGPT Plus/Pro OAuth 登录) | 5h / 周使用率、套餐标识 |
+| OpenAI Codex (`openai-codex`，ChatGPT Plus/Pro OAuth 登录；多账号别名 `codex`、`codex-<账号>` 也支持) | 5h / 周使用率、套餐标识 |
 
-其他 provider 不查询，Widget 显示 `--`。`opencode-go` 使用 pi 已有的 `OPENCODE_API_KEY`。`openai-codex` 复用 pi `/login openai-codex` 的 OAuth 凭据（access token，由 pi 自动续期）；普通 OpenAI API key 无法查询 ChatGPT 订阅限额。`kimi-coding` 同时支持 pi `/login kimi-coding` 的 OAuth 订阅和普通 `KIMI_API_KEY`。`/login` 是 pi 内置命令，不是本扩展注册的命令；本扩展只读取 pi 已解析的凭据，不实现或保存登录流程。
+其他 provider 不查询，Widget 显示 `--`。配合 `@gang-of-beads/pi-multi-account` 使用时，该插件注册的 `codex`（当前账号）和 `codex-<账号>`（例如 `codex-Swar`）会复用 `openai-codex` 的额度查询逻辑；认证、Widget 状态、缓存、`/aq10` 消耗记录和 ETA 仍按各别名的原始 Provider ID 独立维护。`opencode-go` 使用 pi 已有的 `OPENCODE_API_KEY`。`openai-codex` 复用 pi `/login openai-codex` 的 OAuth 凭据（access token，由 pi 自动续期）；普通 OpenAI API key 无法查询 ChatGPT 订阅限额。`kimi-coding` 同时支持 pi `/login kimi-coding` 的 OAuth 订阅和普通 `KIMI_API_KEY`。`/login` 是 pi 内置命令，不是本扩展注册的命令；本扩展只读取 pi 已解析的凭据，不实现或保存登录流程。
 
 ## 安装
 
@@ -223,7 +223,7 @@ mv ~/.pi/agent/pi-check-agent-quota.json ~/.pi/agent/pi-check-agent-quota/quota-
 
 ## 隐私
 
-- 只向对应 provider 的配额接口发送该 provider 的凭据（API key 或 OAuth access token，后者由 pi 管理与续期，本扩展不落盘、不日志）；
+- 只向对应 provider 的配额接口发送该 provider 的凭据（API key 或 OAuth access token，后者由 pi 管理与续期，本扩展不落盘、不日志）；多账号 Codex 别名使用各自账号的凭据，缓存与消耗记录也按各自别名分开保存；
 - 不读取、不上传 prompt、回复、文件或对话内容；不保存 API key 和完整响应；无遥测；
 - 本地缓存位于 `~/.pi/agent/pi-check-agent-quota/quota-cache.json`，仅当前用户可读写；
 - 自定义 `baseUrl` 仅允许 HTTPS（本机回环可用 HTTP），请求不跟随重定向；配置后，配额凭据只发送到该配置地址而不会再发送到默认官方域名，因此请仅使用你信任的地址；
